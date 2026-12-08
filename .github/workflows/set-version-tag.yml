@@ -10,25 +10,47 @@ on:
 jobs:
   set-version-tag:
     runs-on: ubuntu-latest
-    
+    permissions:
+      contents: write
+
     steps:
     - uses: actions/checkout@v6
       with:
-        submodules: recursive
-    
-    - name: Update Submodules
-      run: |
-        cd Vulkan-Headers
-        git fetch --all --tags
-        VK_HEADER_GIT_TAG=$(git describe --always --tags $(git rev-list --tags) | grep 'v[0-9]\.' | head -n1)
-        echo "New revision of Vulkan-Headers: $VK_HEADER_GIT_TAG"
-        git checkout $VK_HEADER_GIT_TAG
-        echo "VK_HEADER_GIT_TAG=$VK_HEADER_GIT_TAG" >> $GITHUB_ENV
+        submodules: true
 
     - name: Set Tag
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      shell: bash
       run: |
-        git remote set-url origin https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git
-        git tag $VK_HEADER_GIT_TAG || echo "Failed to set tag. Already existing?"
-        git push -u origin $VK_HEADER_GIT_TAG || echo "Failed to push tag. Already existing?"
+        headers_commit=$(git rev-parse HEAD:Vulkan-Headers)
+        git -C Vulkan-Headers fetch --tags origin
+        release_tag=$(git -C Vulkan-Headers tag --points-at "$headers_commit" --list 'v[0-9]*.[0-9]*.[0-9]*')
+        if [[ -z "$release_tag" ]]; then
+          echo "Vulkan-Headers commit $headers_commit has no release tag."
+          exit 0
+        fi
+        if [[ ! "$release_tag" =~ ^v[0-9]+\.[0-9]+\.([0-9]+)$ ]]; then
+          echo "::error::Expected one Vulkan-Headers release tag for $headers_commit, found: $release_tag"
+          exit 1
+        fi
+        header_version=${BASH_REMATCH[1]}
+        version_assert="VULKAN_HPP_STATIC_ASSERT( VK_HEADER_VERSION == $header_version,"
+        if ! git grep -q -F "$version_assert" HEAD -- vulkan/vulkan.hpp; then
+          echo "::error::The checked-in vulkan.hpp does not match Vulkan-Headers $release_tag."
+          exit 1
+        fi
+
+        tag_ref="refs/tags/$release_tag"
+        remote_tag=$(git ls-remote --refs origin "$tag_ref")
+        if [[ -n "$remote_tag" ]]; then
+          git fetch --no-tags origin "$tag_ref"
+          tagged_commit=$(git rev-parse 'FETCH_HEAD^{commit}')
+          if [[ $(git rev-parse "$tagged_commit:Vulkan-Headers") == "$headers_commit" ]] &&
+             git grep -q -F "$version_assert" "$tagged_commit" -- vulkan/vulkan.hpp; then
+            echo "$release_tag already identifies a Vulkan-Hpp commit for this Vulkan-Headers release."
+            exit 0
+          fi
+          echo "::error::Existing tag $release_tag points to $tagged_commit, which does not match Vulkan-Headers $release_tag."
+          exit 1
+        fi
+
+        git push origin "HEAD:$tag_ref"
