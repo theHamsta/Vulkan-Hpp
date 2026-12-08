@@ -29,13 +29,19 @@ jobs:
         brew update && brew install -y clang-format
         
     - name: Update Submodules
+      id: update_submodules
       run: |
+        pinned_commit=$(git rev-parse HEAD:Vulkan-Headers)
         cd Vulkan-Headers
         git fetch --all --tags
         VK_HEADER_GIT_TAG=$(git describe --always --tags $(git rev-list --tags) | grep 'v[0-9]\.' | head -n1)
         echo "New revision of Vulkan-Headers: $VK_HEADER_GIT_TAG"
-        git checkout $VK_HEADER_GIT_TAG
-        echo "VK_HEADER_GIT_TAG=$VK_HEADER_GIT_TAG" >> $GITHUB_ENV
+        git checkout "$VK_HEADER_GIT_TAG"
+        echo "VK_HEADER_GIT_TAG=$VK_HEADER_GIT_TAG" >> "$GITHUB_ENV"
+        selected_commit=$(git rev-parse HEAD)
+        if [ "$pinned_commit" != "$selected_commit" ]; then
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Configure CMake
       run: cmake -B ${{github.workspace}}/build
@@ -66,6 +72,7 @@ jobs:
         git clean -xf
 
     - name: Create Pull Request
+      if: steps.update_submodules.outputs.changed == 'true'
       uses: peter-evans/create-pull-request@v8
       with:
         commit-message: Update Vulkan-Headers to ${{ env.VK_HEADER_GIT_TAG }}
